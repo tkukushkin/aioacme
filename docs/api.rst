@@ -35,6 +35,7 @@ API Reference
 .. autoclass:: Account()
    :members:
    :undoc-members:
+   :inherited-members:
 
 .. autoclass:: IdentifierType()
    :show-inheritance:
@@ -63,6 +64,7 @@ API Reference
 .. autoclass:: Order()
    :members:
    :undoc-members:
+   :inherited-members:
 
 .. autoclass:: ChallengeType()
    :show-inheritance:
@@ -99,6 +101,7 @@ API Reference
 .. autoclass:: Authorization()
    :members:
    :undoc-members:
+   :inherited-members:
 
 .. autoclass:: RevocationReason()
    :show-inheritance:

@@ -1,12 +1,12 @@
 import hashlib
 import sys
 from base64 import b64decode
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Sequence
+from dataclasses import fields
 from datetime import datetime, timezone
 from ssl import SSLContext
 from types import TracebackType
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, TypeVar
 
 import anyio
 import httpx
@@ -16,33 +16,75 @@ from cryptography.hazmat.primitives import hashes, hmac, serialization
 
 from aioacme._directories import LETS_ENCRYPT_STAGING_DIRECTORY
 from aioacme._exceptions import AcmeError, RateLimitedError
-from aioacme._jwk import JWK, jwk_thumbprint, make_jwk
-from aioacme._jws import jws_encode
+from aioacme._jwk import JWK, dump_jwk, jwk_thumbprint, make_jwk
+from aioacme._jws import dump_jws, jws_encode
+from aioacme._messages import (
+    ChallengeResponseRequest,
+    DeactivateAuthorizationRequest,
+    Directory,
+    FinalizeOrderRequest,
+    KeyChangeRequest,
+    NewAccountRequest,
+    NewOrderRequest,
+    RevokeCertificateRequest,
+    UpdateAccountRequest,
+)
 from aioacme._models import (
     Account,
+    AccountBody,
     AccountStatus,
     Authorization,
+    AuthorizationBody,
     Challenge,
     Error,
     ExternalAccountBinding,
     Identifier,
     Order,
+    OrderBody,
     RevocationReason,
 )
 from aioacme._types import PrivateKeyTypes
-from aioacme._utils import b64_encode, json_object_serializer, parse_retry_after
+from aioacme._utils import b64_encode, parse_retry_after
 
 if sys.version_info >= (3, 11):
     from typing import Self
 else:
     from typing_extensions import Self
 
-_account_serializer = serpyco_rs.Serializer(Account, camelcase_fields=True, codec=serpyco_rs.JSON)
-_identifier_serializer = serpyco_rs.Serializer(Identifier, camelcase_fields=True)
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
+
+_T = TypeVar('_T')
+
+_directory_serializer = serpyco_rs.Serializer(Directory, camelcase_fields=True, codec=serpyco_rs.JSON)
+_account_serializer = serpyco_rs.Serializer(AccountBody, camelcase_fields=True, codec=serpyco_rs.JSON)
 _error_serializer = serpyco_rs.Serializer(Error, camelcase_fields=True, codec=serpyco_rs.JSON)
-_authorization_serializer = serpyco_rs.Serializer(Authorization, camelcase_fields=True, codec=serpyco_rs.JSON)
-_order_serializer = serpyco_rs.Serializer(Order, camelcase_fields=True, codec=serpyco_rs.JSON)
+_authorization_serializer = serpyco_rs.Serializer(AuthorizationBody, camelcase_fields=True, codec=serpyco_rs.JSON)
+_order_serializer = serpyco_rs.Serializer(OrderBody, camelcase_fields=True, codec=serpyco_rs.JSON)
 _challenge_serializer = serpyco_rs.Serializer(Challenge, camelcase_fields=True, codec=serpyco_rs.JSON)
+
+_new_account_request_serializer = serpyco_rs.Serializer(
+    NewAccountRequest, camelcase_fields=True, omit_none=True, codec=serpyco_rs.JSON
+)
+_update_account_request_serializer = serpyco_rs.Serializer(
+    UpdateAccountRequest, camelcase_fields=True, omit_none=True, codec=serpyco_rs.JSON
+)
+_key_change_request_serializer = serpyco_rs.Serializer(KeyChangeRequest, camelcase_fields=True, codec=serpyco_rs.JSON)
+_new_order_request_serializer = serpyco_rs.Serializer(
+    NewOrderRequest, camelcase_fields=True, omit_none=True, codec=serpyco_rs.JSON
+)
+_finalize_order_request_serializer = serpyco_rs.Serializer(
+    FinalizeOrderRequest, camelcase_fields=True, codec=serpyco_rs.JSON
+)
+_challenge_response_request_serializer = serpyco_rs.Serializer(
+    ChallengeResponseRequest, camelcase_fields=True, codec=serpyco_rs.JSON
+)
+_deactivate_authorization_request_serializer = serpyco_rs.Serializer(
+    DeactivateAuthorizationRequest, camelcase_fields=True, codec=serpyco_rs.JSON
+)
+_revoke_certificate_request_serializer = serpyco_rs.Serializer(
+    RevokeCertificateRequest, camelcase_fields=True, codec=serpyco_rs.JSON
+)
 
 
 class Client:
@@ -78,14 +120,15 @@ class Client:
         self._account_key_jwk = make_jwk(self.account_key)
         self._account_key_jwk_thumbprint = jwk_thumbprint(self._account_key_jwk)
 
-        self._directory: _Directory | None = None
+        self._directory: Directory | None = None
         self._client = httpx.AsyncClient(verify=ssl, timeout=httpx.Timeout(300))
 
         self._nonces: list[str] = []
         self._get_nonce_lock = anyio.Lock()
 
     async def get_terms_of_service(self) -> str | None:
-        return (await self._get_directory()).terms_of_service
+        meta = (await self._get_directory()).meta
+        return meta.terms_of_service if meta else None
 
     async def get_account(self) -> Account:
         """
@@ -93,29 +136,30 @@ class Client:
 
         Registers new account if it doesn't exist.
         """
-        data: Any
         if self.account_uri is None:
             url = (await self._get_directory()).new_account
-            data = {'termsOfServiceAgreed': True}
             jwk = self._account_key_jwk
+            external_account_binding = None
             if self.external_account_binding:
                 mac_key = self.external_account_binding.mac_key
                 mac_key = b64decode(mac_key) if isinstance(mac_key, str) else mac_key
-                data['externalAccountBinding'] = json_object_serializer.load(
-                    jws_encode(
-                        key=hmac.HMAC(mac_key, hashes.SHA256()),
-                        headers={'kid': self.external_account_binding.kid, 'url': url},
-                        payload=json_object_serializer.dump(jwk),
-                    )
+                external_account_binding = jws_encode(
+                    key=hmac.HMAC(mac_key, hashes.SHA256()),
+                    url=url,
+                    kid=self.external_account_binding.kid,
+                    payload=dump_jwk(jwk),
                 )
+            payload = _new_account_request_serializer.dump(
+                NewAccountRequest(terms_of_service_agreed=True, external_account_binding=external_account_binding)
+            )
         else:
             url = self.account_uri
-            data = b''
+            payload = b''
             jwk = None
 
-        response = await self._request(url=url, data=data, jwk=jwk)
-        account = replace(
-            _account_serializer.load(response.content), uri=self.account_uri or response.headers['Location']
+        response = await self._request(url=url, payload=payload, jwk=jwk)
+        account = _with_uri(
+            Account, _account_serializer.load(response.content), uri=self.account_uri or response.headers['Location']
         )
         self.account_uri = account.uri
         return account
@@ -130,13 +174,9 @@ class Client:
         :param status: new account status, accepts only :attr:`.AccountStatus.deactivated`.
         """
         uri = await self._get_account_uri()
-        data: dict[str, Any] = {}
-        if contact is not None:
-            data['contact'] = contact
-        if status is not None:
-            data['status'] = status.value
-        response = await self._request(url=uri, data=data)
-        return replace(_account_serializer.load(response.content), uri=uri)
+        request = UpdateAccountRequest(contact=list(contact) if contact is not None else None, status=status)
+        response = await self._request(url=uri, payload=_update_account_request_serializer.dump(request))
+        return _with_uri(Account, _account_serializer.load(response.content), uri=uri)
 
     async def new_order(
         self,
@@ -154,14 +194,9 @@ class Client:
         """
         url = (await self._get_directory()).new_order
 
-        data: dict[str, Any] = {'identifiers': [_identifier_serializer.dump(i) for i in identifiers]}
-        if not_before is not None:
-            data['notBefore'] = not_before.isoformat()
-        if not_after is not None:
-            data['notAfter'] = not_after.isoformat()
-
-        response = await self._request(url, data=data)
-        return replace(_order_serializer.load(response.content), uri=response.headers['Location'])
+        request = NewOrderRequest(identifiers=list(identifiers), not_before=not_before, not_after=not_after)
+        response = await self._request(url, payload=_new_order_request_serializer.dump(request))
+        return _with_uri(Order, _order_serializer.load(response.content), uri=response.headers['Location'])
 
     async def get_order(self, order_uri: str) -> Order:
         """
@@ -170,7 +205,7 @@ class Client:
         :param order_uri: order URI.
         """
         response = await self._request(order_uri)
-        return replace(_order_serializer.load(response.content), uri=order_uri)
+        return _with_uri(Order, _order_serializer.load(response.content), uri=order_uri)
 
     async def get_authorization(self, authorization_uri: str) -> Authorization:
         """
@@ -179,7 +214,7 @@ class Client:
         :param authorization_uri: authorization URI.
         """
         response = await self._request(authorization_uri)
-        return replace(_authorization_serializer.load(response.content), uri=authorization_uri)
+        return _with_uri(Authorization, _authorization_serializer.load(response.content), uri=authorization_uri)
 
     def get_dns_challenge_domain(self, domain: str) -> str:
         """
@@ -207,7 +242,9 @@ class Client:
 
         :param url: challenge url.
         """
-        response = await self._request(url, data={})
+        response = await self._request(
+            url, payload=_challenge_response_request_serializer.dump(ChallengeResponseRequest())
+        )
         return _challenge_serializer.load(response.content)
 
     async def deactivate_authorization(self, uri: str) -> Authorization:
@@ -218,8 +255,9 @@ class Client:
 
         :param uri: authorization URI.
         """
-        response = await self._request(uri, data={'status': 'deactivated'})
-        return replace(_authorization_serializer.load(response.content), uri=uri)
+        request = DeactivateAuthorizationRequest()
+        response = await self._request(uri, payload=_deactivate_authorization_request_serializer.dump(request))
+        return _with_uri(Authorization, _authorization_serializer.load(response.content), uri=uri)
 
     async def finalize_order(self, finalize: str, csr: x509.CertificateSigningRequest) -> Order:
         """
@@ -228,11 +266,9 @@ class Client:
         :param finalize: finalize uri.
         :param csr: CSR.
         """
-        response = await self._request(
-            finalize,
-            data={'csr': b64_encode(csr.public_bytes(serialization.Encoding.DER)).decode('ascii')},
-        )
-        return replace(_order_serializer.load(response.content), uri=response.headers['Location'])
+        request = FinalizeOrderRequest(csr=b64_encode(csr.public_bytes(serialization.Encoding.DER)).decode('ascii'))
+        response = await self._request(finalize, payload=_finalize_order_request_serializer.dump(request))
+        return _with_uri(Order, _order_serializer.load(response.content), uri=response.headers['Location'])
 
     async def get_certificate(self, certificate: str) -> bytes:
         """
@@ -258,12 +294,13 @@ class Client:
         :param key: private key, if you want to revoke certificate without account key.
         :param reason: reason.
         """
+        request = RevokeCertificateRequest(
+            certificate=b64_encode(certificate.public_bytes(serialization.Encoding.DER)).decode('ascii'),
+            reason=reason,
+        )
         await self._request(
             (await self._get_directory()).revoke_cert,
-            data={
-                'certificate': b64_encode(certificate.public_bytes(serialization.Encoding.DER)).decode('ascii'),
-                'reason': reason.value,
-            },
+            payload=_revoke_certificate_request_serializer.dump(request),
             jwk=make_jwk(key) if key else None,
             key=key,
         )
@@ -280,17 +317,14 @@ class Client:
         new_account_key_jwk = make_jwk(new_account_key)
 
         url = (await self._get_directory()).key_change
-        payload = await self._wrap_in_jws(
-            url=url,
-            data={
-                'account': await self._get_account_uri(),
-                'oldKey': self._account_key_jwk,
-            },
+        request = KeyChangeRequest(account=await self._get_account_uri(), old_key=self._account_key_jwk)
+        inner_jws = jws_encode(
+            payload=_key_change_request_serializer.dump(request),
             key=new_account_key,
+            url=url,
             jwk=new_account_key_jwk,
-            add_nonce=False,
         )
-        await self._request(url, data=payload)
+        await self._request(url, payload=dump_jws(inner_jws))
         self.account_key = new_account_key
         self._account_key_jwk = new_account_key_jwk
         self._account_key_jwk_thumbprint = jwk_thumbprint(new_account_key_jwk)
@@ -302,13 +336,13 @@ class Client:
         self,
         url: str,
         *,
-        data: Mapping[str, Any] | bytes = b'',
+        payload: bytes = b'',
         jwk: JWK | None = None,
         key: PrivateKeyTypes | None = None,
     ) -> httpx.Response:
         response = await self._client.post(
             url,
-            content=await self._wrap_in_jws(url=url, data=data, jwk=jwk, key=key),
+            content=await self._wrap_in_jws(url=url, payload=payload, jwk=jwk, key=key),
             headers={'Content-Type': 'application/jose+json'},
         )
 
@@ -324,7 +358,7 @@ class Client:
 
         if error.type == 'urn:ietf:params:acme:error:badNonce':
             # retry bad nonce
-            return await self._request(url, data=data, jwk=jwk, key=key)
+            return await self._request(url, payload=payload, jwk=jwk, key=key)
 
         if error.type == 'urn:ietf:params:acme:error:rateLimited':
             raise RateLimitedError(
@@ -338,22 +372,14 @@ class Client:
         self,
         *,
         url: str,
-        data: Mapping[str, Any] | bytes,
+        payload: bytes,
         jwk: JWK | None = None,
         key: PrivateKeyTypes | None = None,
-        add_nonce: bool = True,
     ) -> bytes:
-        headers: dict[str, Any] = {'url': url}
-        if jwk:
-            headers['jwk'] = jwk
-        else:
-            headers['kid'] = await self._get_account_uri()
-
-        if add_nonce:
-            headers['nonce'] = await self._get_nonce()
-
-        payload = json_object_serializer.dump(data) if not isinstance(data, bytes) else data
-        return jws_encode(payload=payload, key=key or self.account_key, headers=headers)
+        kid = None if jwk is not None else await self._get_account_uri()
+        nonce = await self._get_nonce()
+        jws = jws_encode(payload=payload, key=key or self.account_key, url=url, jwk=jwk, kid=kid, nonce=nonce)
+        return dump_jws(jws)
 
     async def _get_nonce(self) -> str:
         async with self._get_nonce_lock:
@@ -365,19 +391,11 @@ class Client:
     def _add_nounce(self, response: httpx.Response) -> None:
         self._nonces.append(response.headers['Replay-Nonce'])
 
-    async def _get_directory(self) -> '_Directory':
+    async def _get_directory(self) -> Directory:
         if self._directory is None:
             response = await self._client.get(self.directory_url)
             response.raise_for_status()
-            response_data = json_object_serializer.load(response.content)
-            self._directory = _Directory(
-                new_account=response_data['newAccount'],
-                new_nonce=response_data['newNonce'],
-                new_order=response_data['newOrder'],
-                revoke_cert=response_data['revokeCert'],
-                key_change=response_data['keyChange'],
-                terms_of_service=response_data.get('meta', {}).get('termsOfService'),
-            )
+            self._directory = _directory_serializer.load(response.content)
 
         return self._directory
 
@@ -394,11 +412,5 @@ class Client:
             await self.close()
 
 
-@dataclass(frozen=True, slots=True)
-class _Directory:
-    new_account: str
-    new_nonce: str
-    new_order: str
-    revoke_cert: str
-    key_change: str
-    terms_of_service: str | None = None
+def _with_uri(cls: Callable[..., _T], body: 'DataclassInstance', *, uri: str) -> _T:
+    return cls(uri=uri, **{field.name: getattr(body, field.name) for field in fields(body)})

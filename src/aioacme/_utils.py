@@ -1,12 +1,6 @@
 import base64
-from collections.abc import Mapping
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Any
-
-import serpyco_rs
-
-json_object_serializer = serpyco_rs.Serializer(Mapping[str, Any], codec=serpyco_rs.JSON)
 
 
 def b64_encode(data: bytes) -> bytes:
