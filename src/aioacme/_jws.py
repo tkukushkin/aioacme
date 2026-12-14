@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from aioacme._types import PrivateKeyTypes
-from aioacme._utils import b64_encode, json_dumps
+from aioacme._utils import b64_encode, json_object_serializer
 
 if sys.version_info >= (3, 11):
     from typing import assert_never
@@ -42,7 +42,7 @@ def jws_encode(
 
     headers = {**headers, 'alg': alg}
 
-    headers_b64 = b64_encode(json_dumps(headers))
+    headers_b64 = b64_encode(json_object_serializer.dump(headers))
     payload_b64 = b64_encode(payload)
     signing_input = headers_b64 + b'.' + payload_b64
 
@@ -61,7 +61,7 @@ def jws_encode(
     else:
         assert_never(key)
 
-    return json_dumps(
+    return json_object_serializer.dump(
         {
             'protected': headers_b64.decode('ascii'),
             'payload': payload_b64.decode('ascii'),

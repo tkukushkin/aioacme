@@ -1,25 +1,15 @@
 import base64
-from collections.abc import Mapping
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 import serpyco_rs
 
-_json_object_serializer = serpyco_rs.Serializer(dict[str, Any])
+json_object_serializer = serpyco_rs.Serializer(dict[str, Any], codec=serpyco_rs.JSON)
 
 
 def b64_encode(data: bytes) -> bytes:
     return base64.urlsafe_b64encode(data).rstrip(b'=')
-
-
-def json_dumps(value: Mapping[str, Any]) -> bytes:
-    """Serialize a JSON object to compact UTF-8 bytes, keeping key order."""
-    return _json_object_serializer.dump(dict(value), codec=serpyco_rs.JSON)
-
-
-def json_loads(data: bytes) -> dict[str, Any]:
-    return _json_object_serializer.load(data, codec=serpyco_rs.JSON)
 
 
 def parse_retry_after(value: str | None, *, now: datetime) -> datetime | None:

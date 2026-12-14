@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
 from aioacme._types import PrivateKeyTypes
-from aioacme._utils import b64_encode, json_dumps
+from aioacme._utils import b64_encode, json_object_serializer
 
 if sys.version_info >= (3, 11):
     from typing import assert_never
@@ -60,7 +60,7 @@ def make_jwk(key: PrivateKeyTypes) -> JWK:
 
 def jwk_thumbprint(jwk: JWK) -> str:
     # RFC 7638: members in lexicographic order; JWK members are flat, so sorting top-level keys is enough.
-    jwk_str = json_dumps(dict(sorted(jwk.items())))
+    jwk_str = json_object_serializer.dump(dict(sorted(jwk.items())))
     jwk_hash = hashlib.sha256(jwk_str).digest()
     return b64_encode(jwk_hash).decode('ascii')
 
