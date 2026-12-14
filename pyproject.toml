@@ -14,8 +14,7 @@ dependencies = [
   "httpx",
   "cryptography",
   "typing-extensions; python_version<'3.11'",
-  "orjson",
-  "serpyco-rs",
+  "serpyco-rs>=1.22",
   "python-dateutil",
 ]
 license = { file = "LICENSE" }

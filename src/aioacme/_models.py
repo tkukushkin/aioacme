@@ -33,7 +33,7 @@ class AccountStatus(Enum):
 class Account:
     """Account object."""
 
-    uri: str
+    uri: str = ''
     status: AccountStatus
     contact: Sequence[str] | None = None
     terms_of_service_agreed: bool | None = None
@@ -108,7 +108,7 @@ class Error:
 class Order:
     """Order object."""
 
-    uri: str
+    uri: str = ''
     """URI"""
     identifiers: Sequence[Identifier]
     """An array of identifier objects that the order pertains to."""
@@ -206,7 +206,7 @@ class Challenge:
 class Authorization:
     """Authorization object."""
 
-    uri: str
+    uri: str = ''
     """URI"""
     identifier: Identifier
     """The identifier that the account is authorized to represent."""

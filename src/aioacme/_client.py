@@ -2,7 +2,7 @@ import hashlib
 import sys
 from base64 import b64decode
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from ssl import SSLContext
 from types import TracebackType
@@ -10,7 +10,6 @@ from typing import Any, Final, Literal
 
 import anyio
 import httpx
-import orjson
 import serpyco_rs
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, hmac, serialization
@@ -31,19 +30,19 @@ from aioacme._models import (
     RevocationReason,
 )
 from aioacme._types import PrivateKeyTypes
-from aioacme._utils import b64_encode, parse_retry_after
+from aioacme._utils import b64_encode, json_object_serializer, parse_retry_after
 
 if sys.version_info >= (3, 11):
     from typing import Self
 else:
     from typing_extensions import Self
 
-_account_serializer = serpyco_rs.Serializer(Account, camelcase_fields=True)
+_account_serializer = serpyco_rs.Serializer(Account, camelcase_fields=True, codec=serpyco_rs.JSON)
 _identifier_serializer = serpyco_rs.Serializer(Identifier, camelcase_fields=True)
-_error_serializer = serpyco_rs.Serializer(Error, camelcase_fields=True)
-_authorization_serializer = serpyco_rs.Serializer(Authorization, camelcase_fields=True)
-_order_serializer = serpyco_rs.Serializer(Order, camelcase_fields=True)
-_challenge_serializer = serpyco_rs.Serializer(Challenge, camelcase_fields=True)
+_error_serializer = serpyco_rs.Serializer(Error, camelcase_fields=True, codec=serpyco_rs.JSON)
+_authorization_serializer = serpyco_rs.Serializer(Authorization, camelcase_fields=True, codec=serpyco_rs.JSON)
+_order_serializer = serpyco_rs.Serializer(Order, camelcase_fields=True, codec=serpyco_rs.JSON)
+_challenge_serializer = serpyco_rs.Serializer(Challenge, camelcase_fields=True, codec=serpyco_rs.JSON)
 
 
 class Client:
@@ -102,11 +101,11 @@ class Client:
             if self.external_account_binding:
                 mac_key = self.external_account_binding.mac_key
                 mac_key = b64decode(mac_key) if isinstance(mac_key, str) else mac_key
-                data['externalAccountBinding'] = orjson.loads(
+                data['externalAccountBinding'] = json_object_serializer.load(
                     jws_encode(
                         key=hmac.HMAC(mac_key, hashes.SHA256()),
                         headers={'kid': self.external_account_binding.kid, 'url': url},
-                        payload=orjson.dumps(jwk),
+                        payload=json_object_serializer.dump(jwk),
                     )
                 )
         else:
@@ -115,9 +114,9 @@ class Client:
             jwk = None
 
         response = await self._request(url=url, data=data, jwk=jwk)
-        response_data = orjson.loads(response.content)
-
-        account = _account_serializer.load({**response_data, 'uri': self.account_uri or response.headers['Location']})
+        account = replace(
+            _account_serializer.load(response.content), uri=self.account_uri or response.headers['Location']
+        )
         self.account_uri = account.uri
         return account
 
@@ -137,8 +136,7 @@ class Client:
         if status is not None:
             data['status'] = status.value
         response = await self._request(url=uri, data=data)
-        response_data = orjson.loads(response.content)
-        return _account_serializer.load({**response_data, 'uri': uri})
+        return replace(_account_serializer.load(response.content), uri=uri)
 
     async def new_order(
         self,
@@ -163,9 +161,7 @@ class Client:
             data['notAfter'] = not_after.isoformat()
 
         response = await self._request(url, data=data)
-        response_data = orjson.loads(response.content)
-
-        return _order_serializer.load({**response_data, 'uri': response.headers['Location']})
+        return replace(_order_serializer.load(response.content), uri=response.headers['Location'])
 
     async def get_order(self, order_uri: str) -> Order:
         """
@@ -174,8 +170,7 @@ class Client:
         :param order_uri: order URI.
         """
         response = await self._request(order_uri)
-        response_data = orjson.loads(response.content)
-        return _order_serializer.load({**response_data, 'uri': order_uri})
+        return replace(_order_serializer.load(response.content), uri=order_uri)
 
     async def get_authorization(self, authorization_uri: str) -> Authorization:
         """
@@ -184,8 +179,7 @@ class Client:
         :param authorization_uri: authorization URI.
         """
         response = await self._request(authorization_uri)
-        response_data = orjson.loads(response.content)
-        return _authorization_serializer.load({**response_data, 'uri': authorization_uri})
+        return replace(_authorization_serializer.load(response.content), uri=authorization_uri)
 
     def get_dns_challenge_domain(self, domain: str) -> str:
         """
@@ -214,8 +208,7 @@ class Client:
         :param url: challenge url.
         """
         response = await self._request(url, data={})
-        response_data = orjson.loads(response.content)
-        return _challenge_serializer.load(response_data)
+        return _challenge_serializer.load(response.content)
 
     async def deactivate_authorization(self, uri: str) -> Authorization:
         """
@@ -226,8 +219,7 @@ class Client:
         :param uri: authorization URI.
         """
         response = await self._request(uri, data={'status': 'deactivated'})
-        response_data = orjson.loads(response.content)
-        return _authorization_serializer.load({**response_data, 'uri': uri})
+        return replace(_authorization_serializer.load(response.content), uri=uri)
 
     async def finalize_order(self, finalize: str, csr: x509.CertificateSigningRequest) -> Order:
         """
@@ -240,8 +232,7 @@ class Client:
             finalize,
             data={'csr': b64_encode(csr.public_bytes(serialization.Encoding.DER)).decode('ascii')},
         )
-        response_data = orjson.loads(response.content)
-        return _order_serializer.load({**response_data, 'uri': response.headers['Location']})
+        return replace(_order_serializer.load(response.content), uri=response.headers['Location'])
 
     async def get_certificate(self, certificate: str) -> bytes:
         """
@@ -327,11 +318,9 @@ class Client:
             return response
 
         try:
-            response_data = orjson.loads(response.content)
-        except orjson.JSONDecodeError:
+            error = _error_serializer.load(response.content)
+        except serpyco_rs.DecodeError:
             error = Error(type='unknown', detail=response.text)
-        else:
-            error = _error_serializer.load(response_data)
 
         if error.type == 'urn:ietf:params:acme:error:badNonce':
             # retry bad nonce
@@ -363,7 +352,7 @@ class Client:
         if add_nonce:
             headers['nonce'] = await self._get_nonce()
 
-        payload = orjson.dumps(data) if not isinstance(data, bytes) else data
+        payload = json_object_serializer.dump(data) if not isinstance(data, bytes) else data
         return jws_encode(payload=payload, key=key or self.account_key, headers=headers)
 
     async def _get_nonce(self) -> str:
@@ -380,7 +369,7 @@ class Client:
         if self._directory is None:
             response = await self._client.get(self.directory_url)
             response.raise_for_status()
-            response_data = orjson.loads(response.content)
+            response_data = json_object_serializer.load(response.content)
             self._directory = _Directory(
                 new_account=response_data['newAccount'],
                 new_nonce=response_data['newNonce'],
