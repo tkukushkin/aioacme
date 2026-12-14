@@ -105,7 +105,7 @@ class Client:
                     jws_encode(
                         key=hmac.HMAC(mac_key, hashes.SHA256()),
                         headers={'kid': self.external_account_binding.kid, 'url': url},
-                        payload=json_object_serializer.dump(dict(jwk)),
+                        payload=json_object_serializer.dump(jwk),
                     )
                 )
         else:
@@ -352,7 +352,7 @@ class Client:
         if add_nonce:
             headers['nonce'] = await self._get_nonce()
 
-        payload = json_object_serializer.dump(dict(data)) if not isinstance(data, bytes) else data
+        payload = json_object_serializer.dump(data) if not isinstance(data, bytes) else data
         return jws_encode(payload=payload, key=key or self.account_key, headers=headers)
 
     async def _get_nonce(self) -> str:
