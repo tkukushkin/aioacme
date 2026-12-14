@@ -1,15 +1,17 @@
 import binascii
 import sys
 from collections.abc import Mapping
-from typing import Any
+from dataclasses import dataclass
 
+import serpyco_rs
 from cryptography.hazmat.primitives import hashes, hmac
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
+from aioacme._jwk import JWK
 from aioacme._types import PrivateKeyTypes
-from aioacme._utils import b64_encode, json_object_serializer
+from aioacme._utils import b64_encode
 
 if sys.version_info >= (3, 11):
     from typing import assert_never
@@ -24,11 +26,41 @@ _EC_HASHES: Mapping[type[ec.EllipticCurve], hashes.HashAlgorithm] = {
 }
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ProtectedHeader:
+    url: str
+    jwk: JWK | None = None
+    kid: str | None = None
+    nonce: str | None = None
+    alg: str
+
+
+@dataclass(frozen=True, slots=True)
+class Jws:
+    """JWS in flattened JSON serialization (RFC 7515, section 7.2.2)."""
+
+    protected: str
+    payload: str
+    signature: str
+
+
+_protected_header_serializer = serpyco_rs.Serializer(_ProtectedHeader, omit_none=True, codec=serpyco_rs.JSON)
+_jws_serializer = serpyco_rs.Serializer(Jws, codec=serpyco_rs.JSON)
+
+
+def dump_jws(jws: Jws) -> bytes:
+    return _jws_serializer.dump(jws)
+
+
 def jws_encode(
     payload: bytes,
     key: PrivateKeyTypes | hmac.HMAC,
-    headers: Mapping[str, Any],
-) -> bytes:
+    *,
+    url: str,
+    jwk: JWK | None = None,
+    kid: str | None = None,
+    nonce: str | None = None,
+) -> Jws:
     if isinstance(key, ec.EllipticCurvePrivateKey):
         alg = _EC_ALGS[type(key.curve)]
     elif isinstance(key, rsa.RSAPrivateKey):
@@ -40,9 +72,8 @@ def jws_encode(
     else:
         assert_never(key)
 
-    headers = {**headers, 'alg': alg}
-
-    headers_b64 = b64_encode(json_object_serializer.dump(headers))
+    header = _ProtectedHeader(url=url, jwk=jwk, kid=kid, nonce=nonce, alg=alg)
+    headers_b64 = b64_encode(_protected_header_serializer.dump(header))
     payload_b64 = b64_encode(payload)
     signing_input = headers_b64 + b'.' + payload_b64
 
@@ -61,12 +92,10 @@ def jws_encode(
     else:
         assert_never(key)
 
-    return json_object_serializer.dump(
-        {
-            'protected': headers_b64.decode('ascii'),
-            'payload': payload_b64.decode('ascii'),
-            'signature': b64_encode(signature).decode('ascii'),
-        }
+    return Jws(
+        protected=headers_b64.decode('ascii'),
+        payload=payload_b64.decode('ascii'),
+        signature=b64_encode(signature).decode('ascii'),
     )
 
 

@@ -30,10 +30,7 @@ class AccountStatus(Enum):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Account:
-    """Account object."""
-
-    uri: str = ''
+class AccountBody:
     status: AccountStatus
     contact: Sequence[str] | None = None
     terms_of_service_agreed: bool | None = None
@@ -43,6 +40,13 @@ class Account:
     """
     initial_ip: str | None = None
     created_at: Annotated[datetime, deserialize_with(dateutil.parser.isoparse)] | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Account(AccountBody):
+    """Account object."""
+
+    uri: str
 
 
 class OrderStatus(Enum):
@@ -105,11 +109,7 @@ class Error:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Order:
-    """Order object."""
-
-    uri: str = ''
-    """URI"""
+class OrderBody:
     identifiers: Sequence[Identifier]
     """An array of identifier objects that the order pertains to."""
     authorizations: Sequence[str]
@@ -147,6 +147,14 @@ class Order:
     """
     A URL for the certificate that has been issued in response to this order.
     """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Order(OrderBody):
+    """Order object."""
+
+    uri: str
+    """URI"""
 
 
 class ChallengeType(Enum):
@@ -203,11 +211,7 @@ class Challenge:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Authorization:
-    """Authorization object."""
-
-    uri: str = ''
-    """URI"""
+class AuthorizationBody:
     identifier: Identifier
     """The identifier that the account is authorized to represent."""
     status: AuthorizationStatus
@@ -238,6 +242,14 @@ class Authorization:
     containing a DNS identifier with a value that was a wildcard
     domain name.  For other authorizations, it MUST be absent.
     """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Authorization(AuthorizationBody):
+    """Authorization object."""
+
+    uri: str
+    """URI"""
 
 
 class RevocationReason(Enum):
