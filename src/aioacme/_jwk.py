@@ -3,12 +3,11 @@ import sys
 from collections.abc import Mapping
 from typing import Any, NewType
 
-import orjson
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
 from aioacme._types import PrivateKeyTypes
-from aioacme._utils import b64_encode
+from aioacme._utils import b64_encode, json_dumps
 
 if sys.version_info >= (3, 11):
     from typing import assert_never
@@ -60,7 +59,8 @@ def make_jwk(key: PrivateKeyTypes) -> JWK:
 
 
 def jwk_thumbprint(jwk: JWK) -> str:
-    jwk_str = orjson.dumps(jwk, option=orjson.OPT_SORT_KEYS)
+    # RFC 7638: members in lexicographic order; JWK members are flat, so sorting top-level keys is enough.
+    jwk_str = json_dumps(dict(sorted(jwk.items())))
     jwk_hash = hashlib.sha256(jwk_str).digest()
     return b64_encode(jwk_hash).decode('ascii')
 

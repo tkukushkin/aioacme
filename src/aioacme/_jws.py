@@ -3,14 +3,13 @@ import sys
 from collections.abc import Mapping
 from typing import Any
 
-import orjson
 from cryptography.hazmat.primitives import hashes, hmac
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from aioacme._types import PrivateKeyTypes
-from aioacme._utils import b64_encode
+from aioacme._utils import b64_encode, json_dumps
 
 if sys.version_info >= (3, 11):
     from typing import assert_never
@@ -43,7 +42,7 @@ def jws_encode(
 
     headers = {**headers, 'alg': alg}
 
-    headers_b64 = b64_encode(orjson.dumps(headers))
+    headers_b64 = b64_encode(json_dumps(headers))
     payload_b64 = b64_encode(payload)
     signing_input = headers_b64 + b'.' + payload_b64
 
@@ -62,7 +61,7 @@ def jws_encode(
     else:
         assert_never(key)
 
-    return orjson.dumps(
+    return json_dumps(
         {
             'protected': headers_b64.decode('ascii'),
             'payload': payload_b64.decode('ascii'),

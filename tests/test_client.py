@@ -82,6 +82,16 @@ async def test_new_order__other_error__raises_plain_acme_error(client, acme_mock
     assert exc_info.value.error.type == 'urn:ietf:params:acme:error:malformed'
 
 
+@pytest.mark.parametrize('content', [b'<html>Bad Gateway</html>', b''])
+async def test_new_order__non_json_error_body__raises_unknown_acme_error(client, acme_mock, content):
+    acme_mock.post(_NEW_ORDER_URL).respond(status_code=502, headers={'Replay-Nonce': 'next'}, content=content)
+
+    with pytest.raises(aioacme.AcmeError) as exc_info:
+        await client.new_order(_IDENTIFIERS)
+
+    assert exc_info.value.error == aioacme.Error(type='unknown', detail=content.decode())
+
+
 async def test_new_order__bad_nonce__retries_request(client, acme_mock):
     route = acme_mock.post(_NEW_ORDER_URL).mock(
         side_effect=[
